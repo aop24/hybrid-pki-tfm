@@ -22,47 +22,44 @@ def add(exp, model, method, series, metric, value, unit, notes=""):
 # E2 / E2b / E3 - propagation polls on client-02 (250 ms OCSP, 1000 ms CRL with PHC_CRL_MAXAGE=30)
 for r in csv.DictReader(open(PROP)):
     exp = "E3" if r["method"] == "crl" else ("E2b" if "nonudge" in r["series"] else "E2")
-    n = "client clock vs CA clock (uncertainty ~115 ms)"
+    n = "client-02 clock vs CA clock (NTP offsets +41.0 / -16.5 ms, uncertainty ~58 ms)"
     add(exp, r["model"], r["method"], r["series"], "delay_from_revocation_start", r["delay_ms"], "ms", n)
     add(exp, r["model"], r["method"], r["series"], "delay_from_revocation_call_end", r["delay_after_revocation_call_ms"], "ms", n)
     add(exp, r["model"], r["method"], r["series"], "last_good_poll_minus_revocation_start", r["last_good_poll_minus_revocation_ms"], "ms",
         "negative = last good poll before the revocation" + ("; inconclusive for the stale answer: within clock uncertainty,"
-        " see the single-clock test stale-001" if exp == "E2b" else ""))
+        " see the single-clock test stale2-001" if exp == "E2b" else ""))
     if r["notes"]:
         add(exp, r["model"], r["method"], r["series"], "crl_publication", "", "", r["notes"])
 
 # E2b - single clock on the CA: query, revoke without reload nudge, wait 10 s, query x3
 st = list(csv.DictReader(open(os.path.join(RAW, "14-stale-ocsp.csv"))))
-t_rev = int(rev["916765CA905488097B5ACC16E7041DA1"]["epoch_ms"])
+t_rev = int(rev["916765CA905488097B5ACC16E7041F3D"]["epoch_ms"])
 for r in st:
-    add("E2b", "composite", "ocsp", "stale-001 (CA only)", f"answer_{r['step']}", r["ocsp_status"], "status",
+    add("E2b", "composite", "ocsp", "stale2-001 (CA only)", f"answer_{r['step']}", r["ocsp_status"], "status",
         f"{int(r['epoch_ms']) - t_rev} ms after revocation start")
 
 # E4 / E1 - hot session (server client-01: 9400 no check, 9401 OCSP re-check every 30 s; client client-02)
-# (model, run, serial, day, cut, accepted after revocation on 9401, on 9400, reconnect 9400, reconnect 9401 check ms, notes)
+# (model, run, serial, cut, messages accepted after revocation on 9401, on 9400, reconnect 9400, reconnect 9401 check ms, notes)
+DAY = "2026-12-28"
 SESSIONS = [
-    ("classic", "run1 rev-classic-1", "4B9349795417193A8C5A128F99F16CAD345BD762", "2026-10-27", "08:23:26.220", None, None, None, None,
-     "client v2.3 (NewSessionTicket bug): no client message delivered, cut only"),
-    ("classic", "run2 rev-classic-5", "3FB60F18C2CDAF114837BDD1F95FB3585F1A40EF", "2026-10-27", "08:40:34.658", "08:40:34.172",
-     "08:40:30.599", "accepted", "21.66", ""),
-    ("chimera", "rev-chimera-5", "304D0CF72166AE55318C858E29454E75BD282D25", "2026-10-27", "08:46:03.363", "08:46:02.072",
-     "08:46:06.910", "accepted", "68.01", "reconnection done at 17:21 after the VMs had been idle"),
-    ("composite", "rev-composite-5", "916765CA905488097B5ACC16E7041DA2", "2026-10-27", "17:24:59.252", None,
-     "17:25:03.885", "accepted", "12.46", "no client message between revocation and cut on 9401"),
+    ("classic", "rev2-classic-3", "6230ACCA56C2A50BAC90C5515FBF70A117153E0D", "16:53:33.763", [], ["16:53:36.845"],
+     "accepted", "20.80", "no client message between revocation and cut on 9401"),
+    ("chimera", "rev2-chimera-3", "3F2730885B986D0A1DB5C1B247D30159ACCFBC3A", "16:57:59.556", ["16:57:44.010", "16:57:57.765"],
+     ["16:57:55.327"], "accepted", "17.20", ""),
+    ("composite", "rev2-composite-3", "916765CA905488097B5ACC16E7041F3B", "17:18:13.614", [], ["17:19:09.015"],
+     "accepted", "9.10", "no client message between revocation and cut on 9401; reconnections at 17:27"),
 ]
-for model, run, serial, day, cut, acc9401, acc9400, rec9400, rec9401, notes in SESSIONS:
+for model, run, serial, cut, acc9401, acc9400, rec9400, rec9401, notes in SESSIONS:
     t0 = int(rev[serial]["epoch_ms"])
-    n = "server clock (client-01) vs CA clock (uncertainty ~127 ms)"
-    add("E4", model, "ocsp", run, "session_cut_after_revocation", ms_of(day, cut) - t0, "ms", n + ("; " + notes if notes else ""))
+    n = "server clock (client-01) vs CA clock (NTP offsets -16.5 / +19.1 ms, uncertainty ~36 ms)"
+    add("E4", model, "ocsp", run, "session_cut_after_revocation", ms_of(DAY, cut) - t0, "ms", n + ("; " + notes if notes else ""))
     add("E4", model, "ocsp", run, "recheck_interval", 30, "s", "PHC_RECHECK_SECS")
-    if acc9401:
-        add("E4", model, "ocsp", run, "message_accepted_after_revocation", ms_of(day, acc9401) - t0, "ms", "exposure window, port 9401")
-    if acc9400:
-        add("E1", model, "none", run, "message_accepted_after_revocation", ms_of(day, acc9400) - t0, "ms", "port 9400, session never cut")
-    if rec9400:
-        add("E1", model, "none", run, "reconnection_with_revoked_cert", rec9400, "result", "port 9400")
-    if rec9401:
-        add("E4", model, "ocsp", run, "reconnection_with_revoked_cert", "rejected", "result", f"REVOKED after TLS handshake; check {rec9401} ms")
+    for t in acc9401:
+        add("E4", model, "ocsp", run, "message_accepted_after_revocation", ms_of(DAY, t) - t0, "ms", "exposure window, port 9401")
+    for t in acc9400:
+        add("E1", model, "none", run, "message_accepted_after_revocation", ms_of(DAY, t) - t0, "ms", "port 9400, session never cut")
+    add("E1", model, "none", run, "reconnection_with_revoked_cert", rec9400, "result", "port 9400")
+    add("E4", model, "ocsp", run, "reconnection_with_revoked_cert", "rejected", "result", f"REVOKED after TLS handshake; check {rec9401} ms")
 
 # E5 - cost of one check from client-01 (n = 200 after 20 warm-up)
 for r in csv.DictReader(open(os.path.join(RAW, "14-revcheck-summary.csv"))):
